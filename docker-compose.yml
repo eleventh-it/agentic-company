@@ -7,10 +7,32 @@ services:
     environment:
       - TZ=Europe/Rome
       - GENERIC_TIMEZONE=Europe/Rome
-      - WEBHOOK_URL=https://signed-carey-face-sol.trycloudflare.com
-      - N8N_EDITOR_BASE_URL=https://signed-carey-face-sol.trycloudflare.com
+      - WEBHOOK_URL=https://marianos-macbook-pro.tail357375.ts.net/
+      - N8N_EDITOR_BASE_URL=https://marianos-macbook-pro.tail357375.ts.net/
     volumes:
       - n8n_data:/home/node/.n8n
+    depends_on:
+      reportlab-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  reportlab-service:
+    build:
+      context: .
+      dockerfile: services/reportlab-service/Dockerfile
+    container_name: reportlab-service
+    ports:
+      - "8000:8000"
+    environment:
+      - SCRIPTS_DIR=/scripts
+    volumes:
+      - ./workflows/scripts:/scripts
+      - ./services/reportlab-service/app.py:/app/app.py
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
     restart: unless-stopped
 
 volumes:
