@@ -358,7 +358,7 @@
               "approvalType": "double",
               "approveLabel": "Sì, procedi",
               "buttonApprovalStyle": "primary",
-              "disapproveLabel": "No, correggi",
+              "disapproveLabel": "No, blocca esecuzione",
               "buttonDisapprovalStyle": "secondary"
             }
           },
