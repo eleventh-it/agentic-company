@@ -1,0 +1,56 @@
+name: "Agentic Company Deploy"
+
+on:
+  push:
+    branches: ["main"]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy-infra:
+    name: "Deploy infrastructure to AWS"
+    runs-on: ubuntu-latest
+    # The OIDC subject is repo:eleventh-it/agentic-company:environment:main,
+    # which is what GitHubActionsRole trusts.
+    environment: main
+    env:
+      TF_VAR_environment: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ROLE_TO_ASSUME_ARN }}
+          aws-region: eu-west-1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform Init
+        run: |
+          terraform init -input=false \
+            -backend-config="key=agentic-company/infrastructure/branches/main/terraform.tfstate"
+        working-directory: infrastructure
+
+      - name: Terraform Format
+        run: terraform fmt -check
+        working-directory: infrastructure
+
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: infrastructure
+
+      - name: Terraform Plan
+        run: terraform plan -input=false -out=tfplan
+        working-directory: infrastructure
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -input=false tfplan
+        working-directory: infrastructure

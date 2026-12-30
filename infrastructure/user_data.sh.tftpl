@@ -1,0 +1,104 @@
+#!/bin/bash
+# Boot script for the Hermes Agent host (Amazon Linux 2023).
+# Rendered by Terraform templatefile(): a doubled dollar sign is a literal shell dollar.
+set -euxo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+# --- Data volume -> /opt/hermes-data ----------------------------------------
+# Terraform attaches the volume after the instance starts, so wait for it.
+# On Nitro instances it shows up by id, not as /dev/sdf.
+DATA_DEV=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${data_volume_id}
+for _ in $(seq 1 120); do
+  [ -e "$DATA_DEV" ] && break
+  sleep 5
+done
+[ -e "$DATA_DEV" ] || { echo "Data volume ${data_volume_id} never attached" >&2; exit 1; }
+
+FRESH=0
+if ! blkid "$DATA_DEV"; then
+  mkfs.xfs "$DATA_DEV"
+  FRESH=1
+fi
+
+mkdir -p /opt/hermes-data
+DATA_UUID=$(blkid -s UUID -o value "$DATA_DEV")
+grep -q "$DATA_UUID" /etc/fstab || echo "UUID=$DATA_UUID /opt/hermes-data xfs defaults,nofail 0 2" >> /etc/fstab
+mount -a
+
+# The container runs as hermes (UID 10000). Only touch ownership on a new
+# volume, never on one that already holds data.
+if [ "$FRESH" = 1 ]; then
+  chown 10000:10000 /opt/hermes-data
+  chmod 0700 /opt/hermes-data
+fi
+
+# Web UI on the host loopback only. The container shares the host network,
+# so this bind is reachable through an SSM port forward and from nowhere
+# else; a loopback bind is also what lets Hermes skip its sign-in gate.
+if [ ! -f /opt/hermes-data/config.yaml ]; then
+  cat > /opt/hermes-data/config.yaml <<'YAML'
+webapp:
+  enabled: true
+  host: 127.0.0.1
+  port: 9120
+  public_url: "http://localhost:9120"
+YAML
+  chown 10000:10000 /opt/hermes-data/config.yaml
+  chmod 0600 /opt/hermes-data/config.yaml
+fi
+
+# --- Secrets from SSM -> env file -------------------------------------------
+install -d -m 0700 /etc/hermes
+cat > /usr/local/bin/hermes-env <<'SCRIPT'
+#!/bin/bash
+# Writes every parameter under ${ssm_env_path}/ as NAME=value.
+set -euo pipefail
+umask 077
+tmp=$(mktemp /etc/hermes/env.XXXXXX)
+aws ssm get-parameters-by-path \
+  --region ${region} \
+  --path "${ssm_env_path}/" \
+  --with-decryption \
+  --query 'Parameters[].[Name,Value]' \
+  --output text |
+while IFS=$'\t' read -r name value; do
+  # An empty result prints "None" in text output.
+  [ -z "$name" ] || [ "$name" = None ] && continue
+  printf '%s=%s\n' "$${name##*/}" "$value"
+done > "$tmp"
+mv "$tmp" /etc/hermes/env
+SCRIPT
+chmod 0700 /usr/local/bin/hermes-env
+
+# --- Hermes service ---------------------------------------------------------
+cat > /etc/systemd/system/hermes.service <<'UNIT'
+[Unit]
+Description=Hermes Agent
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/opt/hermes-data
+
+[Service]
+TimeoutStartSec=0
+ExecStartPre=/usr/local/bin/hermes-env
+ExecStartPre=-/usr/bin/docker rm -f hermes
+ExecStartPre=/usr/bin/docker pull ${hermes_image}
+ExecStart=/usr/bin/docker run --rm --name hermes \
+  --network host \
+  --env-file /etc/hermes/env \
+  -v /opt/hermes-data:/opt/data \
+  --memory 3g --shm-size 1g \
+  ${hermes_image} gateway run
+ExecStop=/usr/bin/docker stop hermes
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now hermes.service
